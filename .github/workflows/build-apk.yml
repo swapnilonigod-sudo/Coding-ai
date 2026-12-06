@@ -69,16 +69,34 @@ jobs:
       - name: Install Android SDK NDK and CMake
         shell: bash
         run: |
-          set -euo pipefail
+          # No "set -e/pipefail" around `yes | sdkmanager`: `yes` is killed by SIGPIPE (exit 141)
+          # when sdkmanager stops reading, which would fail the step even though install worked.
+          set -u
+          SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
+          echo "Using sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
 
-          yes | sdkmanager --licenses || true
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
 
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
+          for attempt in 1 2 3; do
+            if yes | "$SDKMANAGER" --install \
+                "platform-tools" \
+                "platforms;android-36" \
+                "build-tools;36.0.0" \
+                "ndk;27.2.12479018" \
+                "cmake;3.22.1"; then
+              echo "SDK components installed."
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::sdkmanager could not install the required SDK components"
+              exit 1
+            fi
+            echo "sdkmanager failed (attempt $attempt), retrying in 15s..."
+            sleep 15
+          done
+
+          "$SDKMANAGER" --list_installed | grep -E "ndk;27.2.12479018|cmake;3.22.1|platforms;android-36|build-tools;36.0.0"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -180,4 +198,3 @@ jobs:
           path: ${{ steps.locate_project.outputs.project_dir }}/${{ steps.find_apk.outputs.apk_path }}
           if-no-files-found: error
           retention-days: 14
-
