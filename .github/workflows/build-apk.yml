@@ -69,34 +69,40 @@ jobs:
       - name: Install Android SDK NDK and CMake
         shell: bash
         run: |
-          # No "set -e/pipefail" around `yes | sdkmanager`: `yes` is killed by SIGPIPE (exit 141)
-          # when sdkmanager stops reading, which would fail the step even though install worked.
+          # Deliberately NOT fatal: Android Gradle Plugin downloads any missing SDK/NDK/CMake
+          # package itself (licenses are accepted below). This step only pre-installs them and
+          # prints clear diagnostics, so a flaky sdkmanager call can no longer kill the build.
           set -u
-          SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
-          echo "Using sdkmanager: $SDKMANAGER"
-          "$SDKMANAGER" --version
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          echo "sdkmanager: $SDKMANAGER"
+          echo "sdk root:   $SDK_ROOT"
+          "$SDKMANAGER" --version || true
 
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
 
-          for attempt in 1 2 3; do
-            if yes | "$SDKMANAGER" --install \
-                "platform-tools" \
-                "platforms;android-36" \
-                "build-tools;36.0.0" \
-                "ndk;27.2.12479018" \
-                "cmake;3.22.1"; then
-              echo "SDK components installed."
-              break
+          echo "---- Packages available for the versions we need ----"
+          "$SDKMANAGER" --list 2>/dev/null \
+            | grep -E "platforms;android-36|build-tools;36\.0\.0|ndk;27\.2\.12479018|cmake;3\.22\.1" \
+            | sort -u || echo "(none of the requested packages were listed)"
+
+          FAILED=""
+          for PKG in "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"; do
+            echo "::group::sdkmanager --install $PKG"
+            "$SDKMANAGER" --install "$PKG" > /tmp/sdk_install.log 2>&1 < /dev/null
+            RC=$?
+            grep -vE '^\[[= ]*\]' /tmp/sdk_install.log | tail -n 25
+            echo "::endgroup::"
+            if [ "$RC" -ne 0 ]; then
+              echo "::warning::sdkmanager could not install $PKG (exit $RC); Gradle will try to download it."
+              FAILED="$FAILED $PKG"
             fi
-            if [ "$attempt" = 3 ]; then
-              echo "::error::sdkmanager could not install the required SDK components"
-              exit 1
-            fi
-            echo "sdkmanager failed (attempt $attempt), retrying in 15s..."
-            sleep 15
           done
 
-          "$SDKMANAGER" --list_installed | grep -E "ndk;27.2.12479018|cmake;3.22.1|platforms;android-36|build-tools;36.0.0"
+          echo "---- Installed packages ----"
+          "$SDKMANAGER" --list_installed 2>/dev/null | grep -E "platforms;|build-tools;|ndk;|cmake;|platform-tools" || true
+          [ -z "$FAILED" ] || echo "Pre-install failed for:$FAILED"
+          exit 0
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
